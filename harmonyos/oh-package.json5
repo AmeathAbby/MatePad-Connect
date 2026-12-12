@@ -1,0 +1,7 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "matepad-usb-display",
+  "version": "0.1.0",
+  "description": "USB display receiver for MatePad",
+  "dependencies": {}
+}

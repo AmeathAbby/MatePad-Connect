@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MatePad USB 扩展屏</title>
+<style>
+  html,body { height: 100%; margin: 0; background: #0a0f18; color: #dfe9fa; font: 16px system-ui,sans-serif }
+  main { display: grid; width: 100%; height: 100%; place-items: center }
+  img { grid-area: 1/1; display: block; width: 100%; height: 100%; object-fit: contain; visibility: hidden }
+  img.ready { visibility: visible }
+  p { grid-area: 1/1; margin: 2rem; text-align: center }
+</style>
+</head>
+<body>
+<main>
+  <img id="display" alt="Windows 扩展屏">
+  <p id="status" role="status">正在等待 Windows 画面…</p>
+</main>
+<script>
+const display = document.querySelector('#display');
+const status = document.querySelector('#status');
+let retry;
+let announced = false;
+function connect() {
+  display.src = 'video?t=' + Date.now();
+}
+function showFrame() {
+  if (!display.naturalWidth) return;
+  display.classList.add('ready');
+  status.hidden = true;
+  if (!announced) {
+    announced = true;
+    fetch('ready', { cache: 'no-store' }).catch(() => {});
+  }
+}
+display.addEventListener('load', showFrame);
+display.addEventListener('error', () => {
+  announced = false;
+  display.classList.remove('ready');
+  status.hidden = false;
+  status.textContent = '画面已断开，正在重连…';
+  clearTimeout(retry);
+  retry = setTimeout(connect, 1500);
+});
+setInterval(showFrame, 350);
+connect();
+</script>
+</body>
+</html>

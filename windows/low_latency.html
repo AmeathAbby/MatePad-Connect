@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MatePad USB 扩展屏</title>
+<style>
+html,body{margin:0;width:100%;height:100%;background:#0a0f18;color:#eef3fb;font:16px system-ui}
+canvas{width:100%;height:100%;object-fit:contain;display:block}
+p{position:fixed;inset:0;display:grid;place-items:center;margin:0;pointer-events:none}
+p[hidden]{display:none}
+</style>
+<canvas width="1920" height="1080"></canvas><p>正在等待 Windows 画面…</p>
+<script>
+const status = document.querySelector('p');
+const canvas = document.querySelector('canvas');
+const context = canvas.getContext('2d', {alpha:false, desynchronized:true});
+const report = (query) => fetch('stats?' + query, {cache:'no-store'}).catch(() => {});
+const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function receive() {
+  const response = await fetch('h264', {cache:'no-store'});
+  if (!response.ok) throw Error('电脑端编码器未就绪');
+  const reader = response.body.getReader();
+  let rest = new Uint8Array(), decoder, config, keyNeeded = true, failure;
+  let first = true, count = 0, since = performance.now(), timestamp = 0;
+  try {
+    while (!failure) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      let buffer;
+      if (rest.length) {
+        buffer = new Uint8Array(rest.length + value.length);
+        buffer.set(rest);
+        buffer.set(value, rest.length);
+      } else buffer = value;
+      const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      let offset = 0;
+      while (buffer.length - offset >= 5) {
+        const type = view.getUint8(offset);
+        const size = view.getUint32(offset + 1);
+        if (size > 8 * 1024 * 1024) throw Error('画面数据损坏');
+        if (buffer.length - offset < size + 5) break;
+        const data = buffer.subarray(offset + 5, offset + 5 + size);
+        offset += 5 + size;
+        if (type === 2) {
+          const hex = Array.from(data.subarray(1,4), x => x.toString(16).padStart(2,'0')).join('');
+          config = {codec:'avc1.' + hex, description:data.slice(), codedWidth:1920, codedHeight:1080,
+                    hardwareAcceleration:'prefer-hardware', optimizeForLatency:true};
+          decoder = new VideoDecoder({
+            output(frame) {
+              context.drawImage(frame, 0, 0, 1920, 1080);
+              frame.close();
+              count++;
+              if (first) {
+                first = false;
+                status.hidden = true;
+                since = performance.now();
+                fetch('ready', {cache:'no-store'}).catch(() => {});
+              }
+              const now = performance.now();
+              if (now - since >= 2000) {
+                report('fps=' + (count * 1000 / (now - since)).toFixed(1));
+                count = 0;
+                since = now;
+              }
+            },
+            error(error) { failure = error; reader.cancel().catch(() => {}); }
+          });
+          decoder.configure(config);
+        } else if (decoder) {
+          if (type === 3 || decoder.decodeQueueSize > 3) {
+            decoder.reset();
+            decoder.configure(config);
+            keyNeeded = true;
+          }
+          if (keyNeeded && type === 0) continue;
+          keyNeeded = false;
+          timestamp += 16667;
+          decoder.decode(new EncodedVideoChunk({type:type ? 'key' : 'delta', timestamp, data}));
+        }
+      }
+      rest = buffer.slice(offset);
+    }
+    if (failure) throw failure;
+  } finally {
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    await reader.cancel().catch(() => {});
+  }
+}
+
+(async () => {
+  while (true) {
+    status.hidden = false;
+    try { await receive(); }
+    catch (error) {
+      const message = String(error);
+      status.textContent = message;
+      report('error=' + encodeURIComponent(message));
+    }
+    await pause(500);
+  }
+})();
+</script>

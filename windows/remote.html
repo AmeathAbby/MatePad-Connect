@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MatePad 局域网远程控制</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:#0b111d;color:#e9f0ff;font:15px system-ui}
+button{border:1px solid #52637e;background:#223554;color:inherit;border-radius:7px;padding:6px 12px}
+main{position:absolute;inset:0;overflow:hidden;touch-action:none}
+img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;touch-action:none;user-select:none}
+#dock{position:absolute;z-index:2;top:14px;right:14px}
+#ball{width:48px;height:48px;border-radius:50%;touch-action:none;padding:0;background:#233c61e8;font-size:23px;box-shadow:0 2px 12px #0007}
+#menu{position:fixed;z-index:1;width:min(270px,calc(100vw - 24px));padding:12px;border-radius:12px;background:#142035f5;border:1px solid #52637e}
+#menu label{display:flex;align-items:center;gap:6px;margin:12px 0}
+#menu button{margin:3px 3px 3px 0}
+#status{position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;padding:6px 12px;border-radius:8px;background:#142035ed;pointer-events:none}
+</style>
+<main><img alt="" draggable="false" id="desktop"></main>
+<p id="status" role="status">等待配对</p>
+<div id="dock"><button id="ball" aria-label="远控选项" aria-expanded="false">⋯</button></div>
+<div id="menu" hidden>
+  <button id="keyboard">输入法</button><button data-key="backspace">退格</button><button data-key="enter">回车</button><button data-key="escape">Esc</button>
+  <label><input type="checkbox" id="play">在平板播放电脑声音</label>
+  <label><input type="checkbox" id="mute">静音电脑扬声器</label>
+  <label><input type="checkbox" id="privacy">开启电脑隐私屏保</label>
+  <button id="disconnect">断开连接</button>
+</div>
+<script>
+const img = document.querySelector('#desktop');
+const status = document.querySelector('#status');
+const dock = document.querySelector('#dock');
+const ball = document.querySelector('#ball');
+const menu = document.querySelector('#menu');
+const play = document.querySelector('#play');
+const mute = document.querySelector('#mute');
+const privacy = document.querySelector('#privacy');
+let drag = null;
+let messageTimer;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+function report(message, briefly=false) {
+  clearTimeout(messageTimer);
+  status.textContent = message;
+  status.hidden = !message;
+  if (briefly) messageTimer=setTimeout(() => { status.hidden=true; },3000);
+}
+function placeMenu() {
+  if (menu.hidden) return;
+  const box = dock.getBoundingClientRect();
+  menu.style.left = clamp(box.right-menu.offsetWidth,12,innerWidth-menu.offsetWidth-12)+'px';
+  menu.style.top = clamp(box.bottom+8,12,innerHeight-menu.offsetHeight-12)+'px';
+}
+function setMenu(open) {
+  menu.hidden = !open;
+  ball.setAttribute('aria-expanded',String(open));
+  placeMenu();
+}
+ball.addEventListener('pointerdown', event => {
+  const box = dock.getBoundingClientRect();
+  drag = {id:event.pointerId,x:event.clientX,y:event.clientY,left:box.left,top:box.top,moved:false};
+  ball.setPointerCapture(event.pointerId);
+});
+ball.addEventListener('pointermove', event => {
+  if (!drag || event.pointerId !== drag.id) return;
+  const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
+  if (!drag.moved && Math.hypot(dx,dy)<6) return;
+  drag.moved=true;
+  dock.style.right='auto';
+  dock.style.left=clamp(drag.left+dx,8,innerWidth-ball.offsetWidth-8)+'px';
+  dock.style.top=clamp(drag.top+dy,8,innerHeight-ball.offsetHeight-8)+'px';
+  placeMenu();
+});
+ball.addEventListener('pointerup', event => {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!drag.moved) setMenu(menu.hidden);
+  drag=null;
+});
+ball.addEventListener('pointercancel', () => {drag=null;});
+ball.addEventListener('click', event => {if (event.detail===0) setMenu(menu.hidden);});
+addEventListener('resize',() => {
+  const box=dock.getBoundingClientRect();
+  dock.style.left=clamp(box.left,8,innerWidth-ball.offsetWidth-8)+'px';
+  dock.style.top=clamp(box.top,8,innerHeight-ball.offsetHeight-8)+'px';
+  dock.style.right='auto';
+  placeMenu();
+});
+const contacts = new Map();
+let serial = Promise.resolve();
+let focus = '';
+let shown = '';
+let connected = false;
+let polling = false;
+let moves = new Map();
+let flushing = false;
+let audio = null;
+let updating = false;
+let applied = {play:false,mute:false,privacy:false};
+
+function stopAudio() {
+  if (!audio) return;
+  audio.abort.abort();
+  audio.context.close().catch(() => {});
+  audio=null;
+}
+
+async function readAudio(player) {
+  const response=await fetch('/audio',{cache:'no-store',signal:player.abort.signal});
+  if (!response.ok || !response.body) throw Error('电脑声音流不可用。');
+  const rate=Number(response.headers.get('X-Audio-Rate'));
+  const channels=Number(response.headers.get('X-Audio-Channels'));
+  if (!(rate >= 8000 && rate <= 192000 && channels >= 1 && channels <= 16)) throw Error('电脑音频格式不受支持。');
+  const reader=response.body.getReader();
+  const frameSize=2*channels;
+  let remainder=new Uint8Array(0);
+  let next=0;
+  try {
+    while (audio === player) {
+      const {value,done}=await reader.read();
+      if (done) throw Error('电脑声音流已断开。');
+      const bytes=new Uint8Array(remainder.length+value.length);
+      bytes.set(remainder);
+      bytes.set(value,remainder.length);
+      const frames=Math.floor(bytes.length/frameSize);
+      remainder=bytes.slice(frames*frameSize);
+      if (!frames) continue;
+      const context=player.context;
+      if (next > context.currentTime+.3) continue;
+      const buffer=context.createBuffer(Math.min(2,channels),frames,rate);
+      const pcm=new DataView(bytes.buffer);
+      for (let channel=0;channel<buffer.numberOfChannels;channel++) {
+        const samples=buffer.getChannelData(channel);
+        for (let i=0;i<frames;i++) samples[i]=pcm.getInt16(i*frameSize+2*channel,true)/32768;
+      }
+      const source=context.createBufferSource();
+      source.buffer=buffer;
+      source.connect(context.destination);
+      if (!next) report('正在平板播放电脑声音',true);
+      next=Math.max(next,context.currentTime+.045);
+      source.start(next);
+      next+=buffer.duration;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function updateSettings() {
+  if (!connected || updating) return;
+  const desired={play:play.checked,mute:mute.checked,privacy:privacy.checked};
+  let player=null;
+  updating=true;
+  for (const input of [play,mute,privacy]) input.disabled=true;
+  try {
+    if (desired.play && !audio) {
+      const AudioEngine=window.AudioContext || window.webkitAudioContext;
+      if (!AudioEngine) throw Error('当前鸿蒙 Web 组件无法播放远程声音。');
+      player={context:new AudioEngine(),abort:new AbortController()};
+      await player.context.resume();
+    }
+    await post('/settings',desired);
+    applied=desired;
+    if (!desired.play) stopAudio();
+    if (player) {
+      audio=player;
+      readAudio(player).catch(error => {
+        if (audio === player && error.name !== 'AbortError') {
+          stopAudio();
+          play.checked=false;
+          report(error.message,true);
+          updateSettings();
+        }
+      });
+    }
+  } catch (error) {
+    if (player) player.context.close().catch(() => {});
+    play.checked=applied.play;
+    mute.checked=applied.mute;
+    privacy.checked=applied.privacy;
+    report(error.message,true);
+  } finally {
+    updating=false;
+    for (const input of [play,mute,privacy]) input.disabled=false;
+  }
+}
+for (const input of [play,mute,privacy]) input.onchange=updateSettings;
+
+async function post(path, data) {
+  const res = await fetch(path, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(data), cache:'no-store'
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail.error || '操作失败 ('+res.status+')');
+  }
+}
+function enqueue(data) {
+  serial = serial.then(() => connected ? post('/input', data) : undefined).catch(error => {
+    report(String(error.message),true);
+  });
+}
+function position(event) {
+  const box = img.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  const fit = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+  if (!Number.isFinite(fit) || fit <= 0) return null;
+  const w = img.naturalWidth * fit, h = img.naturalHeight * fit;
+  const constrain = value => Math.max(0,Math.min(1,value));
+  return {x:constrain((event.clientX-box.left-(box.width-w)/2)/w),
+          y:constrain((event.clientY-box.top-(box.height-h)/2)/h)};
+}
+function flushMoves() {
+  if (flushing || !moves.size) return;
+  flushing = true;
+  serial = serial.then(async () => {
+    const sending = moves;
+    moves = new Map();
+    for (const [id,value] of sending) {
+      if (connected && contacts.has(id)) await post('/input',{kind:'touch',id,phase:'move',...value});
+    }
+  }).catch(error => { report(error.message,true); }).finally(() => { flushing = false; });
+}
+img.addEventListener('pointerdown',e=>{
+  if (!menu.hidden) {setMenu(false);return;}
+  if (!connected || contacts.size >= 10) return;
+  const point = position(e);
+  if (!point) return;
+  e.preventDefault();
+  contacts.set(e.pointerId,point);
+  img.setPointerCapture(e.pointerId);
+  enqueue({kind:'touch',id:e.pointerId,phase:'down',...point});
+});
+img.addEventListener('pointermove',e=>{
+  if (!contacts.has(e.pointerId)) return;
+  const point = position(e);
+  if (point) {
+    contacts.set(e.pointerId,point);
+    moves.set(e.pointerId,point);
+  }
+});
+function release(e,phase){
+  const point = contacts.get(e.pointerId);
+  if (!point) return;
+  if (phase === 'up' && moves.has(e.pointerId)) {
+    enqueue({kind:'touch',id:e.pointerId,phase:'move',...point});
+  }
+  contacts.delete(e.pointerId);
+  moves.delete(e.pointerId);
+  enqueue({kind:'touch',id:e.pointerId,phase,...point});
+}
+img.addEventListener('pointerup',e=>release(e,'up'));
+img.addEventListener('pointercancel',e=>release(e,'cancel'));
+img.addEventListener('lostpointercapture',e=>release(e,'cancel'));
+setInterval(flushMoves,30);
+setInterval(()=>{
+  for(const [id,point] of contacts) if(!moves.has(id)) moves.set(id,point);
+},480);
+
+function askKeyboard(value) {
+  if (window.NativeKeyboard) window.NativeKeyboard.open(value);
+}
+document.querySelector('#keyboard').onclick = () => {setMenu(false);if(connected) askKeyboard(focus);};
+document.querySelector('#disconnect').onclick = () => {
+  window.disconnect().finally(() => { if (window.NativeKeyboard) window.NativeKeyboard.close(); });
+};
+document.querySelectorAll('[data-key]').forEach(el => {
+  el.onclick=()=>enqueue({kind:'key',key:el.dataset.key});
+});
+window.commitText=(text,field)=>enqueue({kind:'text',text,focus:field});
+window.disconnect=()=>{
+  stopAudio();
+  if (!connected) return Promise.resolve();
+  connected=false;
+  img.removeAttribute('src');
+  return post('/disconnect',{}).catch(()=>{});
+};
+window.startSession = async code => {
+  if (connected || polling) return;
+  polling = true;
+  try {
+    await post('/pair',{code});
+    connected = true;
+    report('已连接',true);
+    img.src = '/video';
+    while (connected) {
+      await new Promise(resolve=>setTimeout(resolve,240));
+      const r=await fetch('/focus',{cache:'no-store'});
+      if (!r.ok) throw Error('连接已断开');
+      const state=await r.json();
+      if (!updating && typeof state.privacy === 'boolean') privacy.checked=applied.privacy=state.privacy;
+      focus=state.focus;
+      if (!focus) shown='';
+      if (focus && focus !== shown && contacts.size === 0) {
+        shown=focus;
+        askKeyboard(focus);
+      }
+    }
+  } catch(error) {
+    report(error.message);
+    connected=false;
+    stopAudio();
+    img.removeAttribute('src');
+  } finally {
+    polling=false;
+  }
+};
+</script>
