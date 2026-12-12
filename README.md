@@ -1,5 +1,8 @@
 # MatePad Connect
 
+[![GitHub Release](https://img.shields.io/github/v/release/AmeathAbby/WiredProjectTo_HarmonyOS_Pad?sort=semver&display_name=tag&label=release)](https://github.com/AmeathAbby/WiredProjectTo_HarmonyOS_Pad/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64%20%7C%20HarmonyOS-4c6ef5)](README.md#模式与依赖)
+
 MatePad Connect 将 **USB 有线扩展屏**和 **局域网远程控制**集成到同一个 Windows 程序与同一个 HarmonyOS App。Windows 主窗口有两个标签，平板主页有两个入口。
 
 ## 模式与依赖
