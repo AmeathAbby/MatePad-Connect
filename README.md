@@ -61,7 +61,6 @@ USB 画面服务仅绑定回环地址。每次连接创建独立会话地址和 
 ```text
 MatePad-Connect/
 ├─ README.md
-├─ GITHUB-PUBLISH-PROMPT.md
 ├─ windows/       Windows 双模式入口、采集、输入、音频与屏保
 ├─ harmonyos/     HarmonyOS 双模式 ArkTS 工程
 └─ release/       Windows EXE、当前设备调试 HAP 和校验信息
